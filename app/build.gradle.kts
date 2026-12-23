@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionCode = (project.findProperty("app.versionCode") as String?)?.toIntOrNull() ?: 4
-val appVersionName = (project.findProperty("app.versionName") as String?) ?: "2.0.2"
+val appVersionCode = (project.findProperty("app.versionCode") as String?)?.toIntOrNull() ?: 5
+val appVersionName = (project.findProperty("app.versionName") as String?) ?: "2.1.0"
 val geckoViewVersion = "152.0.20260713164047"
 
 android {

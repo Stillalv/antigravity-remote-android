@@ -44,6 +44,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".RelaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":relaunch"
+            android:theme="@style/Theme.AntigravityRemote" />
+
         <service
             android:name=".KeepAliveService"
             android:exported="false"

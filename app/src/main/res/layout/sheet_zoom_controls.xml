@@ -25,17 +25,25 @@
             android:id="@+id/tvZoomSheetReadout"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="100%"
+            android:text="50%"
             android:textColor="@color/accent_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
 
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="@string/desc_mode_fit_desktop"
+        android:textColor="@color/text_muted"
+        android:textSize="11.5sp" />
+
     <!-- Slider + Minus / Plus Row -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="12dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -57,8 +65,8 @@
             android:layout_weight="1"
             android:stepSize="1"
             android:value="50"
-            android:valueFrom="20"
-            android:valueTo="200" />
+            android:valueFrom="25"
+            android:valueTo="150" />
 
         <ImageButton
             android:id="@+id/btnSheetZoomIn"
@@ -70,39 +78,11 @@
             android:src="@drawable/ic_zoom_in" />
     </LinearLayout>
 
-    <!-- Quick Action Buttons -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSheetFitDesktop"
-            android:layout_width="0dp"
-            android:layout_height="42dp"
-            android:layout_weight="1"
-            android:text="@string/btn_fit_desktop"
-            android:textAllCaps="false"
-            app:icon="@drawable/ic_fit_desktop"
-            app:iconGravity="textStart" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSheetReset100"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="0dp"
-            android:layout_height="42dp"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:text="@string/btn_reset_100"
-            android:textAllCaps="false" />
-    </LinearLayout>
-
     <!-- Desktop Width Presets -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="12dp"
         android:text="@string/label_desktop_width"
         android:textColor="@color/text_secondary"
         android:textSize="12sp"
@@ -113,7 +93,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        app:selectionRequired="true"
         app:singleSelection="true">
 
         <com.google.android.material.chip.Chip
@@ -152,57 +131,39 @@
             android:text="@string/preset_mobile" />
     </com.google.android.material.chip.ChipGroup>
 
-    <!-- Zoom Mode Toggle -->
-    <TextView
-        android:layout_width="wrap_content"
+    <!-- Primary Apply & Reset Row -->
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
-        android:text="@string/label_zoom_mode"
-        android:textColor="@color/text_secondary"
-        android:textSize="12sp"
-        android:textStyle="bold" />
-
-    <com.google.android.material.button.MaterialButtonToggleGroup
-        android:id="@+id/toggleZoomMode"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        app:selectionRequired="true"
-        app:singleSelection="true">
+        android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnModeFitDesktop"
-            style="?attr/materialButtonOutlinedStyle"
+            android:id="@+id/btnSheetApplyScale"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="44dp"
             android:layout_weight="1"
-            android:text="@string/mode_fit_desktop"
-            android:textAllCaps="false" />
+            android:text="@string/btn_apply_scale"
+            android:textAllCaps="false"
+            android:textStyle="bold"
+            app:icon="@drawable/ic_fit_desktop"
+            app:iconGravity="textStart" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnModeFixedCanvas"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_weight="1"
-            android:text="@string/mode_fixed_canvas"
+            android:id="@+id/btnSheetReset100"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:text="100%"
             android:textAllCaps="false" />
-    </com.google.android.material.button.MaterialButtonToggleGroup>
-
-    <TextView
-        android:id="@+id/tvZoomModeDesc"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="@string/desc_mode_fit_desktop"
-        android:textColor="@color/text_muted"
-        android:textSize="11.5sp" />
+    </LinearLayout>
 
     <!-- Orientation Control -->
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="16dp"
         android:text="@string/label_orientation"
         android:textColor="@color/text_secondary"
         android:textSize="12sp"

@@ -8,6 +8,8 @@
     <string name="btn_paste">Paste</string>
     <string name="btn_open">Open</string>
     <string name="btn_fit">Fit</string>
+    <string name="btn_apply">Apply</string>
+    <string name="btn_apply_scale">Apply Scale (1:1 Touch)</string>
     <string name="btn_fit_desktop">Fit Desktop</string>
     <string name="btn_reset_100">Reset 100%</string>
     <string name="btn_copy_current">Copy Current URL</string>
@@ -17,7 +19,7 @@
     <string name="label_zoom_mode">Zoom Behavior</string>
     <string name="mode_fit_desktop">Auto-Fit</string>
     <string name="mode_fixed_canvas">Fixed Canvas</string>
-    <string name="desc_mode_fit_desktop">Auto-Fit: + / − scales layout width to fill your screen edge-to-edge (no horizontal pan).</string>
+    <string name="desc_mode_fit_desktop">Uses native Gecko DPI scaling (APZ 1.0) for 100% pixel-accurate touch and zero typing lag. Tap Apply after adjusting scale.</string>
     <string name="desc_mode_fixed_canvas">Fixed Canvas: Locks desktop width (e.g. 1280px) so + / − magnifies for panning.</string>
     <string name="label_orientation">Screen Orientation</string>
     <string name="orient_auto">Auto</string>
@@ -41,7 +43,8 @@
     <string name="toast_copied">URL copied to clipboard</string>
     <string name="toast_back_to_minimize">Press Back again to minimize (session stays alive)</string>
     <string name="toast_renderer_recovered">WebView renderer recovered automatically</string>
-    <string name="toast_zoom_fit">Fitted to %1$dpx desktop (%2$d%%)</string>
+    <string name="toast_zoom_fit">Target %1$dpx desktop (%2$d%%) — tap Apply</string>
+    <string name="toast_applying_scale">Applying %1$d%% native desktop scale…</string>
     <string name="toast_reloading">Reloading session…</string>
     <string name="toast_ua_switched">User-Agent switched — tap Reload to apply</string>
     <string name="toast_keep_alive_started">Keep-Alive service active</string>

@@ -1,5 +1,6 @@
 package com.stillalv.antigravityremote
 
+import android.annotation.SuppressLint
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,6 +28,21 @@ class SessionStore(context: Context) {
     var lastUrl: String?
         get() = prefs.getString(KEY_LAST_URL, null)
         set(value) = prefs.edit().putString(KEY_LAST_URL, value).apply()
+
+    @SuppressLint("ApplySharedPref")
+    fun saveLastUrlSync(url: String?) {
+        prefs.edit().putString(KEY_LAST_URL, url).commit()
+    }
+
+    var dpiZoomPercent: Int
+        get() = prefs.getInt(KEY_DPI_ZOOM_PERCENT, DEFAULT_DPI_ZOOM_PERCENT)
+            .coerceIn(ZoomCalculator.MIN_ZOOM_PERCENT, ZoomCalculator.MAX_ZOOM_PERCENT)
+        @SuppressLint("ApplySharedPref")
+        set(value) {
+            prefs.edit()
+                .putInt(KEY_DPI_ZOOM_PERCENT, ZoomCalculator.clampZoomPercent(value))
+                .commit()
+        }
 
     var desktopUserAgentEnabled: Boolean
         get() = prefs.getBoolean(KEY_DESKTOP_UA, true)
@@ -188,5 +204,7 @@ class SessionStore(context: Context) {
         private const val KEY_DEFAULT_ZOOM_MODE = "default_zoom_mode"
         private const val KEY_ORIENTATION_MODE = "orientation_mode"
         private const val KEY_SESSIONS_JSON = "sessions_json"
+        private const val KEY_DPI_ZOOM_PERCENT = "dpi_zoom_percent"
+        private const val DEFAULT_DPI_ZOOM_PERCENT = 50
     }
 }

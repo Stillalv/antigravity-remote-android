@@ -16,6 +16,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
@@ -47,14 +48,12 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.stillalv.antigravityremote.databinding.ActivityMainBinding
-import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import kotlin.math.roundToInt
 
@@ -66,7 +65,6 @@ class MainActivity : AppCompatActivity() {
 
     private var geckoView: GeckoView? = null
     private var geckoSession: GeckoSession? = null
-    private var viewportPort: WebExtension.Port? = null
     private var popupDialog: Dialog? = null
 
     private var currentUrl: String? = null
@@ -76,12 +74,9 @@ class MainActivity : AppCompatActivity() {
     private var canGoBackInSession: Boolean = false
 
     private var currentDesktopWidthPx: Int = ZoomCalculator.DEFAULT_DESKTOP_WIDTH_PX
-    private var currentZoomMode: ZoomMode = ZoomMode.FIT_DESKTOP
-    private var currentZoomPercent: Int = 50
-    private var autoFitLocked: Boolean = true
+    private var pendingZoomPercent: Int = 50
     private var lastBackPressMs: Long = 0L
     private var lastAppliedUaMode: Int = -1
-    private var lastSyncedPageUrl: String? = null
 
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFilePromptResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
@@ -140,7 +135,7 @@ class MainActivity : AppCompatActivity() {
         sessionStore = SessionStore(this)
         geckoRuntime = GeckoEngineHolder.getRuntime(this)
         currentDesktopWidthPx = sessionStore.defaultDesktopWidthPx
-        currentZoomMode = sessionStore.defaultZoomMode
+        pendingZoomPercent = GeckoEngineHolder.appliedDpiZoomPercent
 
         setupWindowInsets()
         setupToolbarControls()
@@ -151,6 +146,7 @@ class MainActivity : AppCompatActivity() {
         applyOrientationSetting()
         applyKeepScreenOnFlag()
         applyToolbarCollapsedState(sessionStore.toolbarCollapsed)
+        updateZoomReadout()
 
         createAndAttachGeckoSession()
 
@@ -182,15 +178,6 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         // Never reload GeckoSession on orientation, keyboard, or resize changes.
         binding.webViewContainer.postDelayed({
-            if (currentUrl != null && !UrlSanitizer.isAuthHost(activeBrowserUrl)) {
-                if (autoFitLocked && currentDesktopWidthPx > 0) {
-                    currentZoomPercent = ZoomCalculator.computeFitPercent(
-                        getViewportWidthDp(),
-                        currentDesktopWidthPx
-                    )
-                }
-                applyViewportAndZoom()
-            }
             clampFloatingPillPosition()
         }, 120L)
     }
@@ -216,7 +203,6 @@ class MainActivity : AppCompatActivity() {
         }
         pendingFilePrompt = null
         pendingFilePromptResult = null
-        viewportPort = null
         geckoView?.releaseSession()
         geckoSession?.close()
         geckoSession = null
@@ -230,7 +216,8 @@ class MainActivity : AppCompatActivity() {
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            // Consume insets so GeckoView doesn't double-apply IME keyboard height
+            WindowInsetsCompat.CONSUMED
         }
     }
 
@@ -247,7 +234,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnZoomPercent.setOnClickListener { showZoomControlsSheet() }
         binding.btnFitDesktop.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            snapToDesktopFit(showFeedback = true)
+            onFitOrApplyClicked()
         }
         binding.btnToggleFullscreen.setOnClickListener {
             val nextCollapsed = !sessionStore.toolbarCollapsed
@@ -308,7 +295,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnFloatZoomPercent.setOnClickListener { showZoomControlsSheet() }
         binding.btnFloatFit.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            snapToDesktopFit(showFeedback = true)
+            onFitOrApplyClicked()
         }
         binding.btnFloatExpandBar.setOnClickListener {
             sessionStore.toolbarCollapsed = false
@@ -486,17 +473,6 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 binding.progressBar.isVisible = false
-                val active = activeBrowserUrl
-                if (!UrlSanitizer.isAuthHost(active) && active != lastSyncedPageUrl) {
-                    lastSyncedPageUrl = active
-                    if (autoFitLocked && currentDesktopWidthPx > 0) {
-                        currentZoomPercent = ZoomCalculator.computeFitPercent(
-                            getViewportWidthDp(),
-                            currentDesktopWidthPx
-                        )
-                    }
-                    applyViewportAndZoom()
-                }
                 updateToolbarStatus()
             }
         }
@@ -535,54 +511,9 @@ class MainActivity : AppCompatActivity() {
         geckoView = gv
         geckoSession = session
         lastAppliedUaMode = -1
-        lastSyncedPageUrl = null
 
-        attachViewportExtension(session)
-    }
-
-    private fun attachViewportExtension(session: GeckoSession) {
-        GeckoEngineHolder.ensureViewportExtension(this) { ext ->
-            if (geckoSession !== session) return@ensureViewportExtension
-            session.webExtensionController.setMessageDelegate(
-                ext,
-                object : WebExtension.MessageDelegate {
-                    override fun onConnect(port: WebExtension.Port) {
-                        viewportPort = port
-                        port.setDelegate(object : WebExtension.PortDelegate {
-                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                                val json = message as? JSONObject
-                                val msgType = json?.optString("type").orEmpty()
-                                if (msgType == "viewportMetric") {
-                                    val visibleW = json?.optDouble("visibleWidth", 0.0) ?: 0.0
-                                    if (visibleW > 50.0) {
-                                        val measuredPercent = ((getViewportWidthDp() / visibleW) * 100.0)
-                                            .roundToInt()
-                                            .coerceIn(ZoomCalculator.MIN_ZOOM_PERCENT, ZoomCalculator.MAX_ZOOM_PERCENT)
-                                        if (kotlin.math.abs(measuredPercent - currentZoomPercent) >= 3) {
-                                            currentZoomPercent = measuredPercent
-                                            autoFitLocked = false
-                                            updateZoomReadout()
-                                        }
-                                    }
-                                } else if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
-                                    sendViewportConfigToPort(port)
-                                }
-                            }
-
-                            override fun onDisconnect(port: WebExtension.Port) {
-                                if (viewportPort === port) {
-                                    viewportPort = null
-                                }
-                            }
-                        })
-                        if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
-                            sendViewportConfigToPort(port)
-                        }
-                    }
-                },
-                GeckoEngineHolder.VIEWPORT_NATIVE_APP
-            )
-        }
+        // Install lightweight helper extension (anti-overscroll + 0ms touch-action)
+        GeckoEngineHolder.ensureViewportExtension(this) {}
     }
 
     private fun updateEngineModeForUrl(session: GeckoSession, url: String) {
@@ -598,6 +529,7 @@ class MainActivity : AppCompatActivity() {
             lastAppliedUaMode = targetUa
         }
         session.settings.userAgentMode = targetUa
+        // Always keep VIEWPORT_MODE_MOBILE so APZ scale stays strictly 1.0 under displayDensityOverride
         session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
     }
 
@@ -636,6 +568,8 @@ class MainActivity : AppCompatActivity() {
                 1f
             )
             overScrollMode = View.OVER_SCROLL_NEVER
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
 
         val childSettings = GeckoSessionSettings.Builder()
@@ -909,24 +843,9 @@ class MainActivity : AppCompatActivity() {
         val existing = sessionStore.findSession(url)
         currentUrl = url
         activeBrowserUrl = url
-        lastSyncedPageUrl = null
         currentSessionHost = UrlSanitizer.hostOf(url)
         currentLabel = existing?.label ?: UrlSanitizer.extractFriendlyLabel(url)
         currentDesktopWidthPx = existing?.desktopWidthPx ?: sessionStore.defaultDesktopWidthPx
-        currentZoomMode = existing?.zoomMode ?: sessionStore.defaultZoomMode
-
-        val viewWidthDp = getViewportWidthDp()
-        if (existing != null && existing.zoomPercent > 0) {
-            currentZoomPercent = ZoomCalculator.clampZoomPercent(existing.zoomPercent)
-            autoFitLocked = false
-        } else {
-            currentZoomPercent = if (currentDesktopWidthPx > 0) {
-                ZoomCalculator.computeFitPercent(viewWidthDp, currentDesktopWidthPx)
-            } else {
-                100
-            }
-            autoFitLocked = true
-        }
 
         if (persist) {
             sessionStore.lastUrl = url
@@ -935,8 +854,8 @@ class MainActivity : AppCompatActivity() {
                     url = url,
                     label = currentLabel,
                     desktopWidthPx = currentDesktopWidthPx,
-                    zoomPercent = if (autoFitLocked) 0 else currentZoomPercent,
-                    zoomMode = currentZoomMode,
+                    zoomPercent = GeckoEngineHolder.appliedDpiZoomPercent,
+                    zoomMode = ZoomMode.FIT_DESKTOP,
                     pinned = existing?.pinned ?: false
                 )
             )
@@ -960,99 +879,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stepZoomIn() {
-        autoFitLocked = false
-        currentZoomPercent = ZoomCalculator.stepZoomIn(currentZoomPercent)
-        persistCurrentZoom()
-        applyViewportAndZoom()
+        pendingZoomPercent = ZoomCalculator.stepZoomIn(pendingZoomPercent).coerceIn(25, 150)
+        updateZoomReadout()
     }
 
     private fun stepZoomOut() {
-        autoFitLocked = false
-        currentZoomPercent = ZoomCalculator.stepZoomOut(currentZoomPercent)
-        persistCurrentZoom()
-        applyViewportAndZoom()
+        pendingZoomPercent = ZoomCalculator.stepZoomOut(pendingZoomPercent).coerceIn(25, 150)
+        updateZoomReadout()
     }
 
-    private fun snapToDesktopFit(showFeedback: Boolean) {
-        if (currentDesktopWidthPx <= 0) {
-            currentDesktopWidthPx = ZoomCalculator.DEFAULT_DESKTOP_WIDTH_PX
+    private fun onFitOrApplyClicked() {
+        val applied = GeckoEngineHolder.appliedDpiZoomPercent
+        if (pendingZoomPercent != applied) {
+            applyDpiZoomScale(pendingZoomPercent)
+            return
         }
-        autoFitLocked = true
-        currentZoomPercent = ZoomCalculator.computeFitPercent(
-            getViewportWidthDp(),
+        val targetWidth = if (currentDesktopWidthPx > 0) {
             currentDesktopWidthPx
-        )
-        persistCurrentZoom()
-        applyViewportAndZoom()
-        if (showFeedback) {
+        } else {
+            ZoomCalculator.DEFAULT_DESKTOP_WIDTH_PX
+        }
+        val fitPercent = ZoomCalculator.computeFitPercent(getViewportWidthDp(), targetWidth)
+            .coerceIn(25, 150)
+        if (fitPercent != applied) {
+            applyDpiZoomScale(fitPercent)
+        } else {
             Toast.makeText(
                 this,
-                getString(R.string.toast_zoom_fit, currentDesktopWidthPx, currentZoomPercent),
+                getString(R.string.zoom_summary_fmt, applied, computeEffectiveCssWidth(applied)),
                 Toast.LENGTH_SHORT
             ).show()
         }
     }
 
-    private fun setManualZoomPercent(percent: Int) {
-        autoFitLocked = false
-        currentZoomPercent = ZoomCalculator.clampZoomPercent(percent)
-        persistCurrentZoom()
-        applyViewportAndZoom()
+    private fun applyDpiZoomScale(targetPercent: Int) {
+        val clamped = targetPercent.coerceIn(25, 150)
+        sessionStore.dpiZoomPercent = clamped
+        val resumeUrl = activeBrowserUrl ?: currentUrl
+        if (!resumeUrl.isNullOrBlank()) {
+            sessionStore.saveLastUrlSync(resumeUrl)
+        }
+        if (clamped == GeckoEngineHolder.appliedDpiZoomPercent) {
+            pendingZoomPercent = clamped
+            updateZoomReadout()
+            return
+        }
+
+        Toast.makeText(
+            this,
+            getString(R.string.toast_applying_scale, clamped),
+            Toast.LENGTH_SHORT
+        ).show()
+
+        val relaunch = Intent(this, RelaunchActivity::class.java).apply {
+            putExtra(RelaunchActivity.EXTRA_MAIN_PID, Process.myPid())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
+        startActivity(relaunch)
     }
 
-    private fun persistCurrentZoom() {
-        val activeUrl = currentUrl ?: return
-        sessionStore.updateSessionZoom(
-            url = activeUrl,
-            zoomPercent = if (autoFitLocked) 0 else currentZoomPercent,
-            zoomMode = currentZoomMode,
-            desktopWidthPx = currentDesktopWidthPx
-        )
-    }
-
-    private fun applyViewportAndZoom() {
-        val viewWidthDp = getViewportWidthDp()
-        val spec = ZoomCalculator.computeViewportSpec(
-            mode = currentZoomMode,
-            zoomPercent = currentZoomPercent,
-            desktopWidthPx = currentDesktopWidthPx,
-            viewWidthDp = viewWidthDp
-        )
-        currentZoomPercent = spec.effectiveZoomPercent
-        updateZoomReadout()
-
-        viewportPort?.let { port ->
-            sendViewportConfigToPort(port)
+    private fun computeEffectiveCssWidth(zoomPercent: Int): Int {
+        val dm = resources.displayMetrics
+        val physicalWidth = binding.webViewContainer.width.takeIf { it > 0 } ?: dm.widthPixels
+        if (zoomPercent == 100) {
+            return (physicalWidth / dm.density.coerceAtLeast(1f)).roundToInt()
         }
-    }
-
-    private fun sendViewportConfigToPort(port: WebExtension.Port) {
-        val viewWidthDp = getViewportWidthDp()
-        val spec = ZoomCalculator.computeViewportSpec(
-            mode = currentZoomMode,
-            zoomPercent = currentZoomPercent,
-            desktopWidthPx = currentDesktopWidthPx,
-            viewWidthDp = viewWidthDp
-        )
-        val fitPercent = if (currentDesktopWidthPx > 0) {
-            ZoomCalculator.computeFitPercent(viewWidthDp, currentDesktopWidthPx)
-        } else {
-            100
-        }
-        val payload = JSONObject().apply {
-            put("type", "apply")
-            put("mode", currentZoomMode.name)
-            put("desktopWidthPx", currentDesktopWidthPx)
-            put("layoutWidthPx", spec.layoutWidthPx)
-            put("targetCssScale", spec.targetCssScale.toDouble())
-            put("minScale", spec.minScale.toDouble())
-            put("maxScale", spec.maxScale.toDouble())
-            put("zoomPercent", spec.effectiveZoomPercent)
-            put("fitPercent", fitPercent)
-        }
-        runCatching {
-            port.postMessage(payload)
-        }
+        val factor = zoomPercent / 100f
+        val overrideDensity = (dm.density * factor).coerceIn(0.60f, dm.density * 2.0f)
+        return (physicalWidth / overrideDensity).roundToInt()
     }
 
     private fun showZoomControlsSheet() {
@@ -1064,54 +958,26 @@ class MainActivity : AppCompatActivity() {
         val btnOut = view.findViewById<ImageButton>(R.id.btnSheetZoomOut)
         val btnIn = view.findViewById<ImageButton>(R.id.btnSheetZoomIn)
         val slider = view.findViewById<Slider>(R.id.sliderZoom)
-        val btnFit = view.findViewById<MaterialButton>(R.id.btnSheetFitDesktop)
-        val btnReset = view.findViewById<MaterialButton>(R.id.btnSheetReset100)
         val widthChips = view.findViewById<ChipGroup>(R.id.sheetWidthChipGroup)
-        val modeGroup = view.findViewById<MaterialButtonToggleGroup>(R.id.toggleZoomMode)
-        val tvModeDesc = view.findViewById<TextView>(R.id.tvZoomModeDesc)
+        val btnApply = view.findViewById<MaterialButton>(R.id.btnSheetApplyScale)
+        val btnReset = view.findViewById<MaterialButton>(R.id.btnSheetReset100)
         val orientGroup = view.findViewById<MaterialButtonToggleGroup>(R.id.toggleOrientation)
 
+        var selectedPercent = pendingZoomPercent.coerceIn(25, 150)
         var suppressSlider = false
 
         fun refreshSheetUi() {
-            val viewWidthDp = getViewportWidthDp()
-            val spec = ZoomCalculator.computeViewportSpec(
-                currentZoomMode,
-                currentZoomPercent,
-                currentDesktopWidthPx,
-                viewWidthDp
-            )
-            tvReadout.text = if (currentDesktopWidthPx > 0) {
-                getString(R.string.zoom_summary_fmt, currentZoomPercent, spec.layoutWidthPx)
+            val cssWidth = computeEffectiveCssWidth(selectedPercent)
+            tvReadout.text = if (selectedPercent == 100) {
+                getString(R.string.zoom_summary_mobile_fmt, 100)
             } else {
-                getString(R.string.zoom_summary_mobile_fmt, currentZoomPercent)
+                getString(R.string.zoom_summary_fmt, selectedPercent, cssWidth)
             }
             suppressSlider = true
-            slider.value = currentZoomPercent
-                .coerceIn(ZoomCalculator.MIN_ZOOM_PERCENT, ZoomCalculator.MAX_ZOOM_PERCENT)
-                .toFloat()
+            slider.value = selectedPercent.toFloat()
             suppressSlider = false
-
-            tvModeDesc.text = if (currentZoomMode == ZoomMode.FIT_DESKTOP) {
-                getString(R.string.desc_mode_fit_desktop)
-            } else {
-                getString(R.string.desc_mode_fixed_canvas)
-            }
+            btnApply.isEnabled = selectedPercent != GeckoEngineHolder.appliedDpiZoomPercent
         }
-
-        val initialWidthChip = when (currentDesktopWidthPx) {
-            1024 -> R.id.chipWidth1024
-            1280 -> R.id.chipWidth1280
-            1440 -> R.id.chipWidth1440
-            1600 -> R.id.chipWidth1600
-            else -> R.id.chipWidthMobile
-        }
-        widthChips.check(initialWidthChip)
-
-        modeGroup.check(
-            if (currentZoomMode == ZoomMode.FIT_DESKTOP) R.id.btnModeFitDesktop
-            else R.id.btnModeFixedCanvas
-        )
 
         orientGroup.check(
             when (sessionStore.orientationMode) {
@@ -1124,26 +990,24 @@ class MainActivity : AppCompatActivity() {
         refreshSheetUi()
 
         btnOut.setOnClickListener {
-            stepZoomOut()
+            selectedPercent = ZoomCalculator.stepZoomOut(selectedPercent).coerceIn(25, 150)
+            pendingZoomPercent = selectedPercent
+            updateZoomReadout()
             refreshSheetUi()
         }
         btnIn.setOnClickListener {
-            stepZoomIn()
+            selectedPercent = ZoomCalculator.stepZoomIn(selectedPercent).coerceIn(25, 150)
+            pendingZoomPercent = selectedPercent
+            updateZoomReadout()
             refreshSheetUi()
         }
         slider.addOnChangeListener { _, value, fromUser ->
             if (fromUser && !suppressSlider) {
-                setManualZoomPercent(value.roundToInt())
+                selectedPercent = value.roundToInt().coerceIn(25, 150)
+                pendingZoomPercent = selectedPercent
+                updateZoomReadout()
                 refreshSheetUi()
             }
-        }
-        btnFit.setOnClickListener {
-            snapToDesktopFit(showFeedback = false)
-            refreshSheetUi()
-        }
-        btnReset.setOnClickListener {
-            setManualZoomPercent(100)
-            refreshSheetUi()
         }
 
         widthChips.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -1153,30 +1017,28 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipWidth1440 -> 1440
                 R.id.chipWidth1600 -> 1600
                 R.id.chipWidthMobile -> 0
-                else -> currentDesktopWidthPx
+                else -> return@setOnCheckedStateChangeListener
             }
             currentDesktopWidthPx = selectedWidth
             sessionStore.defaultDesktopWidthPx = selectedWidth
-            if (selectedWidth > 0) {
-                snapToDesktopFit(showFeedback = false)
+            selectedPercent = if (selectedWidth > 0) {
+                ZoomCalculator.computeFitPercent(getViewportWidthDp(), selectedWidth).coerceIn(25, 150)
             } else {
-                setManualZoomPercent(100)
+                100
             }
+            pendingZoomPercent = selectedPercent
+            updateZoomReadout()
             refreshSheetUi()
         }
 
-        modeGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            val nextMode = if (checkedId == R.id.btnModeFitDesktop) {
-                ZoomMode.FIT_DESKTOP
-            } else {
-                ZoomMode.FIXED_DESKTOP
-            }
-            currentZoomMode = nextMode
-            sessionStore.defaultZoomMode = nextMode
-            persistCurrentZoom()
-            applyViewportAndZoom()
-            refreshSheetUi()
+        btnApply.setOnClickListener {
+            sheet.dismiss()
+            applyDpiZoomScale(selectedPercent)
+        }
+
+        btnReset.setOnClickListener {
+            sheet.dismiss()
+            applyDpiZoomScale(100)
         }
 
         orientGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -1303,7 +1165,6 @@ class MainActivity : AppCompatActivity() {
                 MENU_RELOAD -> {
                     val active = activeBrowserUrl ?: currentUrl
                     if (!active.isNullOrBlank()) {
-                        lastSyncedPageUrl = null
                         Toast.makeText(this, R.string.toast_reloading, Toast.LENGTH_SHORT).show()
                         geckoSession?.reload()
                     }
@@ -1320,6 +1181,7 @@ class MainActivity : AppCompatActivity() {
                 MENU_DESKTOP_UA -> {
                     val next = !sessionStore.desktopUserAgentEnabled
                     sessionStore.desktopUserAgentEnabled = next
+                    lastAppliedUaMode = -1
                     val url = activeBrowserUrl ?: currentUrl
                     if (!url.isNullOrBlank()) {
                         geckoSession?.let { updateEngineModeForUrl(it, url) }
@@ -1494,9 +1356,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateZoomReadout() {
-        val text = "${currentZoomPercent}%"
+        val text = "${pendingZoomPercent}%"
+        val hasPendingChange = pendingZoomPercent != GeckoEngineHolder.appliedDpiZoomPercent
+        val actionLabel = getString(if (hasPendingChange) R.string.btn_apply else R.string.btn_fit)
+        val actionColor = ContextCompat.getColor(
+            this,
+            if (hasPendingChange) R.color.status_live else R.color.accent_primary
+        )
+
         binding.btnZoomPercent.text = text
         binding.btnFloatZoomPercent.text = text
+        binding.btnFitDesktop.text = actionLabel
+        binding.btnFitDesktop.setTextColor(actionColor)
+        binding.btnFloatFit.text = actionLabel
+        binding.btnFloatFit.setTextColor(actionColor)
     }
 
     private fun copyCurrentUrlToClipboard() {
