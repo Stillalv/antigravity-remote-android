@@ -3,21 +3,38 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionCode = (project.findProperty("app.versionCode") as String?)?.toIntOrNull() ?: 1
-val appVersionName = (project.findProperty("app.versionName") as String?) ?: "1.0.0"
+val appVersionCode = (project.findProperty("app.versionCode") as String?)?.toIntOrNull() ?: 2
+val appVersionName = (project.findProperty("app.versionName") as String?) ?: "2.0.0"
+val geckoViewVersion = "152.0.20260713164047"
 
 android {
     namespace = "com.stillalv.antigravityremote"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.stillalv.antigravityremote"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+        create("armv7") {
+            dimension = "abi"
+            ndk {
+                abiFilters += listOf("armeabi-v7a")
+            }
+        }
     }
 
     signingConfigs {
@@ -71,6 +88,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -83,17 +103,19 @@ android {
         abortOnError = true
         warningsAsErrors = false
         checkReleaseBuilds = true
-        disable += setOf("SetJavaScriptEnabled")
+        disable += setOf("GradleDependency")
     }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.browser:browser:1.8.0")
-    implementation("androidx.webkit:webkit:1.12.1")
+
+    "arm64Implementation"("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoViewVersion")
+    "armv7Implementation"("org.mozilla.geckoview:geckoview-armeabi-v7a:$geckoViewVersion")
 
     testImplementation("junit:junit:4.13.2")
 }

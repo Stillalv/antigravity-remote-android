@@ -7,17 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version name (e.g. 1.0.0)'
+        description: 'Version name (e.g. 2.0.0)'
         required: true
-        default: '1.0.0'
+        default: '2.0.0'
       version_code:
-        description: 'Monotonic integer versionCode (e.g. 1)'
+        description: 'Monotonic integer versionCode (e.g. 2)'
         required: true
-        default: '1'
+        default: '2'
       release_notes:
         description: 'Release notes'
         required: true
-        default: 'Antigravity Remote Android release with desktop zoom controls, one-tap link paste, and anti-auto-refresh keep-alive.'
+        default: 'Antigravity Remote v2.0.0 powered by Mozilla GeckoView 152 (Firefox Android engine) for clean Google Account sign-in, desktop zoom controls, and anti-auto-refresh keep-alive.'
 
 permissions:
   contents: write
@@ -43,7 +43,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             VNAME="${TAG#v}"
             VCODE=$(grep '^app.versionCode=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
-            NOTES="Antigravity Remote ${TAG} — Dedicated Android tool for Antigravity Remote with desktop viewport scaling, dedicated zoom in/out/fit buttons, quick clipboard link paste, and anti-auto-refresh keep-alive."
+            NOTES="Antigravity Remote ${TAG} — Powered by Mozilla GeckoView 152 (official Firefox for Android engine) so Google Account login works cleanly without Android WebView restrictions, with dedicated desktop zoom buttons, one-tap link paste, and anti-auto-refresh keep-alive."
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
@@ -60,10 +60,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
 
       - name: Prepare release signing keystore
         env:
@@ -105,12 +105,12 @@ jobs:
           export ANDROID_KEYSTORE_PASSWORD="${SECRET_KS_PASS:-AntigravityRemoteBuildKey2026}"
           export ANDROID_KEY_ALIAS="${SECRET_KEY_ALIAS:-antigravity}"
           export ANDROID_KEY_PASSWORD="${SECRET_KEY_PASS:-$ANDROID_KEYSTORE_PASSWORD}"
-          gradle testReleaseUnitTest lintRelease \
+          gradle testArm64ReleaseUnitTest lintArm64Release \
             -Papp.versionCode="${{ steps.meta.outputs.version_code }}" \
             -Papp.versionName="${{ steps.meta.outputs.version_name }}" \
             --stacktrace
 
-      - name: Assemble signed release APK
+      - name: Assemble signed arm64 and armv7 release APKs
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/antigravity-release.p12
           SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -120,29 +120,30 @@ jobs:
           export ANDROID_KEYSTORE_PASSWORD="${SECRET_KS_PASS:-AntigravityRemoteBuildKey2026}"
           export ANDROID_KEY_ALIAS="${SECRET_KEY_ALIAS:-antigravity}"
           export ANDROID_KEY_PASSWORD="${SECRET_KEY_PASS:-$ANDROID_KEYSTORE_PASSWORD}"
-          gradle assembleRelease \
+          gradle assembleArm64Release assembleArmv7Release \
             -Papp.versionCode="${{ steps.meta.outputs.version_code }}" \
             -Papp.versionName="${{ steps.meta.outputs.version_name }}" \
             --stacktrace
           mkdir -p release-artifacts
-          APK_NAME="AntigravityRemote-v${{ steps.meta.outputs.version_name }}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "release-artifacts/${APK_NAME}"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/arm64/release/app-arm64-release.apk "release-artifacts/AntigravityRemote-v${{ steps.meta.outputs.version_name }}-arm64.apk"
+          cp app/build/outputs/apk/armv7/release/app-armv7-release.apk "release-artifacts/AntigravityRemote-v${{ steps.meta.outputs.version_name }}-armv7.apk"
 
-      - name: Verify APK signature with apksigner
+      - name: Verify APK signatures with apksigner
         run: |
-          APK="release-artifacts/${apk_name}"
-          test -f "$APK"
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS_DIR"
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
-          ls -lh "$APK"
+          for APK in release-artifacts/*.apk; do
+            test -f "$APK"
+            echo "Verifying $APK"
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
+            ls -lh "$APK"
+          done
 
       - name: Cleanup temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/antigravity-release.p12"
 
-      - name: Upload release APK artifact
+      - name: Upload release APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: antigravity-remote-${{ steps.meta.outputs.tag }}
@@ -157,11 +158,10 @@ jobs:
           V_CODE: ${{ steps.meta.outputs.version_code }}
           R_NOTES: ${{ steps.meta.outputs.release_notes }}
         run: |
-          APK="release-artifacts/${apk_name}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+            gh release upload "$TAG" release-artifacts/*.apk --clobber
           else
-            gh release create "$TAG" "$APK" \
+            gh release create "$TAG" release-artifacts/*.apk \
               --title "Antigravity Remote v${V_NAME} (Build ${V_CODE})" \
               --notes "${R_NOTES}" \
               --latest

@@ -275,6 +275,15 @@
                             android:textAllCaps="false" />
                     </LinearLayout>
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnWelcomeGoogleSignIn"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/btn_google_signin"
+                        android:textAllCaps="false" />
+
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"

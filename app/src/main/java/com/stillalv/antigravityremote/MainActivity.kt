@@ -3,6 +3,7 @@ package com.stillalv.antigravityremote
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,11 +13,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Message
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
@@ -25,18 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.webkit.CookieManager
-import android.webkit.DownloadListener
-import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.SslErrorHandler
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.net.http.SslError
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -59,58 +47,78 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.TextInputEditText
 import com.stillalv.antigravityremote.databinding.ActivityMainBinding
-import kotlin.math.abs
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var sessionStore: SessionStore
+    private lateinit var geckoRuntime: GeckoRuntime
 
-    private var webView: WebView? = null
+    private var geckoView: GeckoView? = null
+    private var geckoSession: GeckoSession? = null
+    private var viewportPort: WebExtension.Port? = null
     private var popupDialog: Dialog? = null
 
     private var currentUrl: String? = null
+    private var activeBrowserUrl: String? = null
     private var currentSessionHost: String? = null
     private var currentLabel: String = ""
+    private var canGoBackInSession: Boolean = false
 
     private var currentDesktopWidthPx: Int = ZoomCalculator.DEFAULT_DESKTOP_WIDTH_PX
     private var currentZoomMode: ZoomMode = ZoomMode.FIT_DESKTOP
     private var currentZoomPercent: Int = 50
     private var autoFitLocked: Boolean = true
-    private var zoomGeneration: Long = 0L
-    private var isProgrammaticZoom: Boolean = false
     private var lastBackPressMs: Long = 0L
 
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
+    private var pendingFilePromptResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val callback = filePathCallback
-        filePathCallback = null
-        if (callback == null) return@registerForActivityResult
+        val prompt = pendingFilePrompt
+        val pendingResult = pendingFilePromptResult
+        pendingFilePrompt = null
+        pendingFilePromptResult = null
+        if (prompt == null || pendingResult == null) return@registerForActivityResult
 
-        val uris: Array<Uri>? = if (result.resultCode == Activity.RESULT_OK) {
+        if (result.resultCode == Activity.RESULT_OK) {
             val data = result.data
-            when {
+            val uris: Array<Uri> = when {
                 data?.clipData != null -> {
                     val clip = data.clipData!!
                     Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
                 }
                 data?.data != null -> arrayOf(data.data!!)
-                else -> null
+                else -> emptyArray()
             }
-        } else {
-            null
+            if (uris.isNotEmpty()) {
+                val response = if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                    prompt.confirm(this, uris)
+                } else {
+                    prompt.confirm(this, uris[0])
+                }
+                pendingResult.complete(response)
+                return@registerForActivityResult
+            }
         }
-        callback.onReceiveValue(uris)
+        pendingResult.complete(prompt.dismiss())
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Foreground service works even if notification is muted; start if toggled on.
         if (sessionStore.foregroundServiceEnabled) {
             KeepAliveService.start(this, currentLabel)
         }
@@ -128,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         sessionStore = SessionStore(this)
+        geckoRuntime = GeckoEngineHolder.getRuntime(this)
         currentDesktopWidthPx = sessionStore.defaultDesktopWidthPx
         currentZoomMode = sessionStore.defaultZoomMode
 
@@ -141,7 +150,7 @@ class MainActivity : AppCompatActivity() {
         applyKeepScreenOnFlag()
         applyToolbarCollapsedState(sessionStore.toolbarCollapsed)
 
-        createAndAttachWebView()
+        createAndAttachGeckoSession()
 
         if (sessionStore.foregroundServiceEnabled) {
             KeepAliveService.start(this, currentLabel)
@@ -169,13 +178,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Never reload WebView on orientation, keyboard, or resize changes.
-        // Instead, re-sync desktop fit after the container settles into its new width.
+        // Never reload GeckoSession on orientation, keyboard, or resize changes.
         binding.webViewContainer.postDelayed({
-            if (currentUrl != null && !UrlSanitizer.isAuthHost(webView?.url)) {
+            if (currentUrl != null && !UrlSanitizer.isAuthHost(activeBrowserUrl)) {
                 if (autoFitLocked && currentDesktopWidthPx > 0) {
                     currentZoomPercent = ZoomCalculator.computeFitPercent(
-                        getWebViewWidthDp(),
+                        getViewportWidthDp(),
                         currentDesktopWidthPx
                     )
                 }
@@ -187,16 +195,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        webView?.onResume()
-        webView?.resumeTimers()
+        geckoSession?.setActive(true)
         refreshWelcomeSessionsList()
     }
 
     override fun onPause() {
-        CookieManager.getInstance().flush()
         if (!sessionStore.keepAliveInBackground) {
-            webView?.onPause()
-            webView?.pauseTimers()
+            geckoSession?.setActive(false)
         }
         super.onPause()
     }
@@ -204,14 +209,16 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         popupDialog?.dismiss()
         popupDialog = null
-        filePathCallback?.onReceiveValue(null)
-        filePathCallback = null
-        webView?.let { wv ->
-            binding.webViewContainer.removeView(wv)
-            wv.stopLoading()
-            wv.destroy()
+        pendingFilePrompt?.let { prompt ->
+            pendingFilePromptResult?.complete(prompt.dismiss())
         }
-        webView = null
+        pendingFilePrompt = null
+        pendingFilePromptResult = null
+        viewportPort = null
+        geckoView?.releaseSession()
+        geckoSession?.close()
+        geckoSession = null
+        geckoView = null
         super.onDestroy()
     }
 
@@ -277,6 +284,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnWelcomeOpen.setOnClickListener {
             openRawInputUrl(binding.etWelcomeUrl.text?.toString())
+        }
+
+        binding.btnWelcomeGoogleSignIn.setOnClickListener {
+            openGoogleSignIn()
         }
 
         refreshWelcomeSessionsList()
@@ -366,14 +377,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                val wv = webView
-                if (wv != null && wv.canGoBack()) {
-                    wv.goBack()
+                if (canGoBackInSession) {
+                    geckoSession?.goBack()
                     return
                 }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackPressMs < 2000L) {
-                    // Minimize instead of finish() so WebView session stays alive without reloading
                     moveTaskToBack(true)
                 } else {
                     lastBackPressMs = now
@@ -387,70 +396,95 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createAndAttachWebView() {
-        webView?.let { old ->
-            binding.webViewContainer.removeView(old)
-            old.destroy()
-        }
+    private fun createAndAttachGeckoSession() {
+        geckoView?.releaseSession()
+        geckoSession?.close()
+        binding.webViewContainer.removeAllViews()
 
-        val wv = WebView(this).apply {
+        val gv = GeckoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             overScrollMode = View.OVER_SCROLL_NEVER
-            isHorizontalScrollBarEnabled = true
-            isVerticalScrollBarEnabled = true
-            setBackgroundColor(ContextCompat.getColor(context, R.color.bg_root))
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        }
+        val sessionSettings = GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .allowJavascript(true)
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .build()
 
-        configureWebSettings(wv.settings, sessionStore.desktopUserAgentEnabled)
+        val session = GeckoSession(sessionSettings)
 
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(wv, true)
-        }
-
-        wv.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val targetUrl = request?.url?.toString() ?: return false
-                if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-                    return runCatching {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                        true
-                    }.getOrDefault(true)
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri
+                if (!uri.startsWith("http://") && !uri.startsWith("https://") && !uri.startsWith("about:")) {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
-                return false
+                updateEngineModeForUrl(session, uri)
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                binding.progressBar.isVisible = true
-                binding.progressBar.progress = 12
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession>? {
+                if (!UrlSanitizer.isSameAppOrGoogleHost(uri, currentSessionHost) &&
+                    (uri.startsWith("http://") || uri.startsWith("https://"))
+                ) {
+                    openInCustomTab(uri)
+                    return null
+                }
+                val popupSession = createPopupGeckoSessionDialog(uri)
+                return GeckoResult.fromValue(popupSession)
+            }
+
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                activeBrowserUrl = url
                 if (!url.isNullOrBlank()) {
+                    updateEngineModeForUrl(session, url)
                     updateToolbarStatus()
                 }
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                binding.progressBar.isVisible = false
-                CookieManager.getInstance().flush()
-                if (view == null || url.isNullOrBlank()) return
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                canGoBackInSession = canGoBack
+            }
+        }
 
-                if (UrlSanitizer.isAuthHost(url)) {
-                    // Keep Google sign-in comfortable and readable unless user manually zooms
-                    view.evaluateJavascript(DesktopViewportBridge.buildAntiOverscrollOnlyJs(), null)
-                } else {
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                activeBrowserUrl = url
+                binding.progressBar.isVisible = true
+                binding.progressBar.progress = 12
+                updateEngineModeForUrl(session, url)
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                binding.progressBar.isVisible = progress in 1..99
+                binding.progressBar.progress = progress
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                binding.progressBar.isVisible = false
+                if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
                     if (autoFitLocked && currentDesktopWidthPx > 0) {
                         currentZoomPercent = ZoomCalculator.computeFitPercent(
-                            getWebViewWidthDp(),
+                            getViewportWidthDp(),
                             currentDesktopWidthPx
                         )
                     }
@@ -458,161 +492,92 @@ class MainActivity : AppCompatActivity() {
                 }
                 updateToolbarStatus()
             }
-
-            override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
-                if (isProgrammaticZoom) return
-                val density = resources.displayMetrics.density.coerceAtLeast(1f)
-                val cssPercent = ((newScale / density) * 100f).roundToInt()
-                if (cssPercent in ZoomCalculator.MIN_ZOOM_PERCENT..ZoomCalculator.MAX_ZOOM_PERCENT) {
-                    if (abs(cssPercent - currentZoomPercent) >= 2) {
-                        currentZoomPercent = cssPercent
-                        autoFitLocked = false
-                        updateZoomReadout()
-                    }
-                }
-            }
-
-            override fun onReceivedSslError(
-                view: WebView?,
-                handler: SslErrorHandler?,
-                error: SslError?
-            ) {
-                handler?.cancel()
-            }
-
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                val restoreUrl = currentUrl ?: view?.url
-                createAndAttachWebView()
-                if (!restoreUrl.isNullOrBlank()) {
-                    webView?.loadUrl(restoreUrl)
-                }
-                Toast.makeText(
-                    this@MainActivity,
-                    R.string.toast_renderer_recovered,
-                    Toast.LENGTH_SHORT
-                ).show()
-                return true
-            }
         }
 
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                binding.progressBar.isVisible = newProgress in 1..99
-                binding.progressBar.progress = newProgress
-            }
-
-            override fun onReceivedTitle(view: WebView?, title: String?) {
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
                 val cleanTitle = title?.trim().orEmpty()
                 val activeUrl = currentUrl
                 if (cleanTitle.isNotBlank() &&
                     !activeUrl.isNullOrBlank() &&
-                    !UrlSanitizer.isAuthHost(view?.url) &&
-                    !cleanTitle.startsWith("http")
+                    !UrlSanitizer.isAuthHost(activeBrowserUrl) &&
+                    !cleanTitle.startsWith("http") &&
+                    !cleanTitle.equals("Antigravity", ignoreCase = true)
                 ) {
-                    // Keep friendly project label if title is generic "Antigravity"
-                    if (!cleanTitle.equals("Antigravity", ignoreCase = true)) {
-                        currentLabel = cleanTitle
-                        sessionStore.updateSessionLabel(activeUrl, cleanTitle)
-                        updateToolbarStatus()
-                    }
+                    currentLabel = cleanTitle
+                    sessionStore.updateSessionLabel(activeUrl, cleanTitle)
+                    updateToolbarStatus()
                 }
             }
 
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                this@MainActivity.filePathCallback?.onReceiveValue(null)
-                this@MainActivity.filePathCallback = filePathCallback
-                return try {
-                    val chooserIntent = fileChooserParams?.createIntent()
-                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                if (response.uri.isNotBlank()) {
+                    openInCustomTab(response.uri)
+                }
+            }
+        }
+
+        session.promptDelegate = buildPromptDelegate()
+
+        session.open(geckoRuntime)
+        gv.setSession(session)
+        binding.webViewContainer.addView(gv)
+
+        geckoView = gv
+        geckoSession = session
+
+        attachViewportExtension(session)
+    }
+
+    private fun attachViewportExtension(session: GeckoSession) {
+        GeckoEngineHolder.ensureViewportExtension(this) { ext ->
+            if (geckoSession !== session) return@ensureViewportExtension
+            session.webExtensionController.setMessageDelegate(
+                ext,
+                object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        viewportPort = port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onMessage(message: Any, port: WebExtension.Port) {
+                                if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
+                                    sendViewportConfigToPort(port)
+                                }
+                            }
+
+                            override fun onDisconnect(port: WebExtension.Port) {
+                                if (viewportPort === port) {
+                                    viewportPort = null
+                                }
+                            }
+                        })
+                        if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
+                            sendViewportConfigToPort(port)
                         }
-                    fileChooserLauncher.launch(chooserIntent)
-                    true
-                } catch (_: Exception) {
-                    this@MainActivity.filePathCallback = null
-                    false
-                }
-            }
-
-            override fun onPermissionRequest(request: PermissionRequest?) {
-                request ?: return
-                val allowed = request.resources.filter { res ->
-                    res == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
-                }.toTypedArray()
-                if (allowed.isNotEmpty()) {
-                    request.grant(allowed)
-                } else {
-                    request.deny()
-                }
-            }
-
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message?
-            ): Boolean {
-                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                showPopupWebViewDialog(transport, resultMsg)
-                return true
-            }
+                    }
+                },
+                GeckoEngineHolder.VIEWPORT_NATIVE_APP
+            )
         }
-
-        wv.setDownloadListener(DownloadListener { url, _, _, _, _ ->
-            if (!url.isNullOrBlank()) {
-                openInCustomTab(url)
-            }
-        })
-
-        binding.webViewContainer.addView(wv)
-        webView = wv
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebSettings(settings: WebSettings, useDesktopUa: Boolean) {
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        settings.setSupportZoom(true)
-        settings.builtInZoomControls = true
-        settings.displayZoomControls = false
-        settings.textZoom = 100
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.setSupportMultipleWindows(true)
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.allowFileAccess = false
-        settings.allowContentAccess = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.userAgentString = buildUserAgent(useDesktopUa)
-    }
-
-    private fun buildUserAgent(desktopMode: Boolean): String {
-        val defaultUa = WebSettings.getDefaultUserAgent(this)
-        val chromeVersion = Regex("Chrome/([0-9.]+)")
-            .find(defaultUa)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?: "131.0.0.0"
-
-        return if (desktopMode) {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVersion Safari/537.36"
+    private fun updateEngineModeForUrl(session: GeckoSession, url: String) {
+        if (UrlSanitizer.isAuthHost(url)) {
+            // Keep Google Sign-In strictly in standard, unmodified Firefox Mobile mode
+            session.settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         } else {
-            defaultUa.replace("; wv)", ")")
+            val targetUa = if (sessionStore.desktopUserAgentEnabled) {
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            session.settings.userAgentMode = targetUa
+            // Keep VIEWPORT_MODE_MOBILE so Gecko respects our exact desktop <meta name="viewport"> width & zoom
+            session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun showPopupWebViewDialog(transport: WebView.WebViewTransport, resultMsg: Message) {
+    private fun createPopupGeckoSessionDialog(initialUri: String): GeckoSession {
         popupDialog?.dismiss()
 
         val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
@@ -640,7 +605,7 @@ class MainActivity : AppCompatActivity() {
         header.addView(titleTv)
         header.addView(closeBtn)
 
-        val childWebView = WebView(this).apply {
+        val childView = GeckoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -648,43 +613,36 @@ class MainActivity : AppCompatActivity() {
             )
             overScrollMode = View.OVER_SCROLL_NEVER
         }
-        configureWebSettings(childWebView.settings, sessionStore.desktopUserAgentEnabled)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(childWebView, true)
 
-        childWebView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val url = request?.url?.toString() ?: return false
-                if (!UrlSanitizer.isSameAppOrGoogleHost(url, currentSessionHost)) {
-                    openInCustomTab(url)
-                    dialog.dismiss()
-                    return true
+        val childSettings = GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .allowJavascript(true)
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .build()
+        val childSession = GeckoSession(childSettings)
+        childSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!title.isNullOrBlank()) {
+                    titleTv.text = title
                 }
-                return false
             }
 
-            override fun onReceivedSslError(
-                view: WebView?,
-                handler: SslErrorHandler?,
-                error: SslError?
-            ) {
-                handler?.cancel()
-            }
-        }
-        childWebView.webChromeClient = object : WebChromeClient() {
-            override fun onCloseWindow(window: WebView?) {
+            override fun onCloseRequest(session: GeckoSession) {
                 dialog.dismiss()
             }
         }
+        childSession.promptDelegate = buildPromptDelegate()
+
+        childSession.open(geckoRuntime)
+        childView.setSession(childSession)
 
         root.addView(header)
-        root.addView(childWebView)
+        root.addView(childView)
         dialog.setContentView(root)
         dialog.setOnDismissListener {
-            childWebView.stopLoading()
-            childWebView.destroy()
+            childView.releaseSession()
+            childSession.close()
             if (popupDialog === dialog) {
                 popupDialog = null
             }
@@ -692,8 +650,171 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
         popupDialog = dialog
 
-        transport.webView = childWebView
-        resultMsg.sendToTarget()
+        if (initialUri.isNotBlank() && initialUri != "about:blank") {
+            updateEngineModeForUrl(childSession, initialUri)
+        }
+        return childSession
+    }
+
+    private fun buildPromptDelegate(): GeckoSession.PromptDelegate {
+        return object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finishDismiss() {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.dismiss())
+                    }
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> finishDismiss() }
+                    .setOnCancelListener { finishDismiss() }
+                    .setOnDismissListener { finishDismiss() }
+                    .show()
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finishConfirm(type: Int) {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.confirm(type))
+                    }
+                }
+                fun finishDismiss() {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.dismiss())
+                    }
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        finishConfirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE)
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ ->
+                        finishConfirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE)
+                    }
+                    .setOnCancelListener { finishDismiss() }
+                    .setOnDismissListener { finishDismiss() }
+                    .show()
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                val input = EditText(this@MainActivity).apply {
+                    setText(prompt.defaultValue.orEmpty())
+                }
+                fun finishConfirm() {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.confirm(input.text.toString()))
+                    }
+                }
+                fun finishDismiss() {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.dismiss())
+                    }
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> finishConfirm() }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> finishDismiss() }
+                    .setOnCancelListener { finishDismiss() }
+                    .setOnDismissListener { finishDismiss() }
+                    .show()
+                return result
+            }
+
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                val selectable = prompt.choices.filter { !it.separator }
+                val labels = selectable.map { it.label }.toTypedArray()
+                fun finishDismiss() {
+                    if (!completed) {
+                        completed = true
+                        result.complete(prompt.dismiss())
+                    }
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setItems(labels) { _, idx ->
+                        if (!completed && idx in selectable.indices) {
+                            completed = true
+                            result.complete(prompt.confirm(selectable[idx]))
+                        }
+                    }
+                    .setOnCancelListener { finishDismiss() }
+                    .setOnDismissListener { finishDismiss() }
+                    .show()
+                return result
+            }
+
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingFilePrompt?.let { old ->
+                    pendingFilePromptResult?.complete(old.dismiss())
+                }
+                pendingFilePrompt = prompt
+                pendingFilePromptResult = result
+
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = prompt.mimeTypes?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "*/*"
+                    if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                try {
+                    fileChooserLauncher.launch(intent)
+                } catch (_: Exception) {
+                    pendingFilePrompt = null
+                    pendingFilePromptResult = null
+                    result.complete(prompt.dismiss())
+                }
+                return result
+            }
+        }
+    }
+
+    private fun openGoogleSignIn() {
+        binding.welcomeOverlay.isVisible = false
+        val session = geckoSession ?: run {
+            createAndAttachGeckoSession()
+            geckoSession
+        } ?: return
+        val signInUrl = "https://accounts.google.com/ServiceLogin"
+        activeBrowserUrl = signInUrl
+        updateEngineModeForUrl(session, signInUrl)
+        session.loadUri(signInUrl)
+        updateToolbarStatus()
     }
 
     private fun openRawInputUrl(raw: String?) {
@@ -732,12 +853,13 @@ class MainActivity : AppCompatActivity() {
     private fun openSessionUrl(url: String, persist: Boolean) {
         val existing = sessionStore.findSession(url)
         currentUrl = url
+        activeBrowserUrl = url
         currentSessionHost = UrlSanitizer.hostOf(url)
         currentLabel = existing?.label ?: UrlSanitizer.extractFriendlyLabel(url)
         currentDesktopWidthPx = existing?.desktopWidthPx ?: sessionStore.defaultDesktopWidthPx
         currentZoomMode = existing?.zoomMode ?: sessionStore.defaultZoomMode
 
-        val viewWidthDp = getWebViewWidthDp()
+        val viewWidthDp = getViewportWidthDp()
         if (existing != null && existing.zoomPercent > 0) {
             currentZoomPercent = ZoomCalculator.clampZoomPercent(existing.zoomPercent)
             autoFitLocked = false
@@ -768,11 +890,13 @@ class MainActivity : AppCompatActivity() {
         updateToolbarStatus()
         updateZoomReadout()
 
-        if (webView == null) {
-            createAndAttachWebView()
-        }
-        webView?.setInitialScale(0)
-        webView?.loadUrl(url)
+        val session = geckoSession ?: run {
+            createAndAttachGeckoSession()
+            geckoSession
+        } ?: return
+
+        updateEngineModeForUrl(session, url)
+        session.loadUri(url)
 
         if (sessionStore.foregroundServiceEnabled) {
             KeepAliveService.start(this, currentLabel)
@@ -799,7 +923,7 @@ class MainActivity : AppCompatActivity() {
         }
         autoFitLocked = true
         currentZoomPercent = ZoomCalculator.computeFitPercent(
-            getWebViewWidthDp(),
+            getViewportWidthDp(),
             currentDesktopWidthPx
         )
         persistCurrentZoom()
@@ -831,8 +955,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyViewportAndZoom() {
-        val wv = webView ?: return
-        val viewWidthDp = getWebViewWidthDp()
+        val viewWidthDp = getViewportWidthDp()
         val spec = ZoomCalculator.computeViewportSpec(
             mode = currentZoomMode,
             zoomPercent = currentZoomPercent,
@@ -842,39 +965,38 @@ class MainActivity : AppCompatActivity() {
         currentZoomPercent = spec.effectiveZoomPercent
         updateZoomReadout()
 
-        val gen = ++zoomGeneration
-        wv.evaluateJavascript(DesktopViewportBridge.buildApplyViewportJs(spec)) {
-            syncVisualScale(wv, spec, viewWidthDp, gen, delayMs = 70L)
-            syncVisualScale(wv, spec, viewWidthDp, gen, delayMs = 240L)
+        viewportPort?.let { port ->
+            sendViewportConfigToPort(port)
         }
     }
 
-    private fun syncVisualScale(
-        wv: WebView,
-        spec: ViewportSpec,
-        viewWidthDp: Float,
-        generation: Long,
-        delayMs: Long
-    ) {
-        wv.postDelayed({
-            if (generation != zoomGeneration || webView !== wv) return@postDelayed
-            wv.evaluateJavascript(DesktopViewportBridge.buildMeasureVisibleWidthJs()) { raw ->
-                if (generation != zoomGeneration || webView !== wv) return@evaluateJavascript
-                val visibleCssWidth = raw?.trim()?.trim('"')?.toFloatOrNull() ?: return@evaluateJavascript
-                if (visibleCssWidth <= 50f) return@evaluateJavascript
-
-                val actualCssScale = viewWidthDp / visibleCssWidth
-                val factor = ZoomCalculator.computeZoomFactor(actualCssScale, spec.targetCssScale)
-                if (factor != null) {
-                    isProgrammaticZoom = true
-                    try {
-                        wv.zoomBy(factor)
-                    } finally {
-                        wv.postDelayed({ isProgrammaticZoom = false }, 120L)
-                    }
-                }
-            }
-        }, delayMs)
+    private fun sendViewportConfigToPort(port: WebExtension.Port) {
+        val viewWidthDp = getViewportWidthDp()
+        val spec = ZoomCalculator.computeViewportSpec(
+            mode = currentZoomMode,
+            zoomPercent = currentZoomPercent,
+            desktopWidthPx = currentDesktopWidthPx,
+            viewWidthDp = viewWidthDp
+        )
+        val fitPercent = if (currentDesktopWidthPx > 0) {
+            ZoomCalculator.computeFitPercent(viewWidthDp, currentDesktopWidthPx)
+        } else {
+            100
+        }
+        val payload = JSONObject().apply {
+            put("type", "apply")
+            put("mode", currentZoomMode.name)
+            put("desktopWidthPx", currentDesktopWidthPx)
+            put("layoutWidthPx", spec.layoutWidthPx)
+            put("targetCssScale", spec.targetCssScale.toDouble())
+            put("minScale", spec.minScale.toDouble())
+            put("maxScale", spec.maxScale.toDouble())
+            put("zoomPercent", spec.effectiveZoomPercent)
+            put("fitPercent", fitPercent)
+        }
+        runCatching {
+            port.postMessage(payload)
+        }
     }
 
     private fun showZoomControlsSheet() {
@@ -896,7 +1018,7 @@ class MainActivity : AppCompatActivity() {
         var suppressSlider = false
 
         fun refreshSheetUi() {
-            val viewWidthDp = getWebViewWidthDp()
+            val viewWidthDp = getViewportWidthDp()
             val spec = ZoomCalculator.computeViewportSpec(
                 currentZoomMode,
                 currentZoomPercent,
@@ -1022,11 +1144,12 @@ class MainActivity : AppCompatActivity() {
         val etUrl = view.findViewById<TextInputEditText>(R.id.etSheetUrl)
         val btnPasteOpen = view.findViewById<MaterialButton>(R.id.btnSheetPasteOpen)
         val btnOpen = view.findViewById<MaterialButton>(R.id.btnSheetOpenUrl)
+        val btnGoogleSignIn = view.findViewById<MaterialButton>(R.id.btnSheetGoogleSignIn)
         val btnCopyCurrent = view.findViewById<MaterialButton>(R.id.btnSheetCopyCurrent)
         val container = view.findViewById<LinearLayout>(R.id.sheetSessionsContainer)
         val tvEmpty = view.findViewById<TextView>(R.id.tvSheetEmptySessions)
 
-        val active = webView?.url ?: currentUrl
+        val active = activeBrowserUrl ?: currentUrl
         if (!active.isNullOrBlank()) {
             etUrl.setText(active)
         }
@@ -1080,6 +1203,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnGoogleSignIn.setOnClickListener {
+            sheet.dismiss()
+            openGoogleSignIn()
+        }
+
         btnCopyCurrent.setOnClickListener {
             copyCurrentUrlToClipboard()
         }
@@ -1093,33 +1221,34 @@ class MainActivity : AppCompatActivity() {
 
         menu.add(0, MENU_RELOAD, 1, R.string.menu_reload)
         menu.add(0, MENU_PASTE_NEW, 2, R.string.menu_paste_new)
-        menu.add(0, MENU_DESKTOP_UA, 3, R.string.menu_desktop_ua).apply {
+        menu.add(0, MENU_GOOGLE_SIGNIN, 3, R.string.btn_google_signin)
+        menu.add(0, MENU_DESKTOP_UA, 4, R.string.menu_desktop_ua).apply {
             isCheckable = true
             isChecked = sessionStore.desktopUserAgentEnabled
         }
-        menu.add(0, MENU_KEEP_ALIVE_BG, 4, R.string.menu_keep_alive_bg).apply {
+        menu.add(0, MENU_KEEP_ALIVE_BG, 5, R.string.menu_keep_alive_bg).apply {
             isCheckable = true
             isChecked = sessionStore.keepAliveInBackground
         }
-        menu.add(0, MENU_KEEP_ALIVE_FG, 5, R.string.menu_keep_alive_fg).apply {
+        menu.add(0, MENU_KEEP_ALIVE_FG, 6, R.string.menu_keep_alive_fg).apply {
             isCheckable = true
             isChecked = sessionStore.foregroundServiceEnabled
         }
-        menu.add(0, MENU_KEEP_SCREEN_ON, 6, R.string.menu_keep_screen_on).apply {
+        menu.add(0, MENU_KEEP_SCREEN_ON, 7, R.string.menu_keep_screen_on).apply {
             isCheckable = true
             isChecked = sessionStore.keepScreenOn
         }
-        menu.add(0, MENU_COPY_URL, 7, R.string.menu_copy_url)
-        menu.add(0, MENU_OPEN_BROWSER, 8, R.string.menu_open_browser)
-        menu.add(0, MENU_HOME, 9, R.string.menu_home)
+        menu.add(0, MENU_COPY_URL, 8, R.string.menu_copy_url)
+        menu.add(0, MENU_OPEN_BROWSER, 9, R.string.menu_open_browser)
+        menu.add(0, MENU_HOME, 10, R.string.menu_home)
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_RELOAD -> {
-                    val active = webView?.url ?: currentUrl
+                    val active = activeBrowserUrl ?: currentUrl
                     if (!active.isNullOrBlank()) {
                         Toast.makeText(this, R.string.toast_reloading, Toast.LENGTH_SHORT).show()
-                        webView?.reload()
+                        geckoSession?.reload()
                     }
                     true
                 }
@@ -1127,10 +1256,17 @@ class MainActivity : AppCompatActivity() {
                     showLinksAndSessionsSheet()
                     true
                 }
+                MENU_GOOGLE_SIGNIN -> {
+                    openGoogleSignIn()
+                    true
+                }
                 MENU_DESKTOP_UA -> {
                     val next = !sessionStore.desktopUserAgentEnabled
                     sessionStore.desktopUserAgentEnabled = next
-                    webView?.settings?.userAgentString = buildUserAgent(next)
+                    val url = activeBrowserUrl ?: currentUrl
+                    if (!url.isNullOrBlank()) {
+                        geckoSession?.let { updateEngineModeForUrl(it, url) }
+                    }
                     Toast.makeText(this, R.string.toast_ua_switched, Toast.LENGTH_SHORT).show()
                     true
                 }
@@ -1152,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 MENU_OPEN_BROWSER -> {
-                    val active = webView?.url ?: currentUrl
+                    val active = activeBrowserUrl ?: currentUrl
                     if (!active.isNullOrBlank()) {
                         openInCustomTab(active)
                     }
@@ -1281,11 +1417,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateToolbarStatus() {
-        val active = currentUrl
+        val active = activeBrowserUrl ?: currentUrl
         if (active.isNullOrBlank()) {
             binding.tvSessionLabel.text = getString(R.string.label_no_session)
             binding.statusDot.backgroundTintList = ColorStateList.valueOf(
                 ContextCompat.getColor(this, R.color.status_idle)
+            )
+        } else if (UrlSanitizer.isAuthHost(active)) {
+            binding.tvSessionLabel.text = getString(R.string.btn_google_signin)
+            binding.statusDot.backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, R.color.accent_primary)
             )
         } else {
             binding.tvSessionLabel.text = currentLabel.ifBlank { UrlSanitizer.extractFriendlyLabel(active) }
@@ -1302,7 +1443,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun copyCurrentUrlToClipboard() {
-        val active = webView?.url ?: currentUrl
+        val active = activeBrowserUrl ?: currentUrl
         if (active.isNullOrBlank()) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("Antigravity Remote URL", active))
@@ -1331,7 +1472,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getWebViewWidthDp(): Float {
+    private fun getViewportWidthDp(): Float {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val px = binding.webViewContainer.width.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels
@@ -1343,12 +1484,13 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val MENU_RELOAD = 1
         private const val MENU_PASTE_NEW = 2
-        private const val MENU_DESKTOP_UA = 3
-        private const val MENU_KEEP_ALIVE_BG = 4
-        private const val MENU_KEEP_ALIVE_FG = 5
-        private const val MENU_KEEP_SCREEN_ON = 6
-        private const val MENU_COPY_URL = 7
-        private const val MENU_OPEN_BROWSER = 8
-        private const val MENU_HOME = 9
+        private const val MENU_GOOGLE_SIGNIN = 3
+        private const val MENU_DESKTOP_UA = 4
+        private const val MENU_KEEP_ALIVE_BG = 5
+        private const val MENU_KEEP_ALIVE_FG = 6
+        private const val MENU_KEEP_SCREEN_ON = 7
+        private const val MENU_COPY_URL = 8
+        private const val MENU_OPEN_BROWSER = 9
+        private const val MENU_HOME = 10
     }
 }

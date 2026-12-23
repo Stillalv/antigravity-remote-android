@@ -129,7 +129,12 @@ object UrlSanitizer {
         if (url.isNullOrBlank()) return false
         return try {
             val host = URI(url).host?.lowercase() ?: return false
-            host == "accounts.google.com" || host == "accounts.youtube.com" || host.endsWith(".accounts.google.com")
+            host == "accounts.google.com" ||
+                host == "accounts.youtube.com" ||
+                host == "myaccount.google.com" ||
+                host == "gds.google.com" ||
+                host == "consent.google.com" ||
+                host.endsWith(".accounts.google.com")
         } catch (_: Exception) {
             false
         }

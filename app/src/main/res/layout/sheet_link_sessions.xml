@@ -62,15 +62,29 @@
             android:textAllCaps="false" />
     </LinearLayout>
 
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btnSheetCopyCurrent"
-        style="@style/Widget.Material3.Button.TextButton"
-        android:layout_width="wrap_content"
-        android:layout_height="38dp"
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="@string/btn_copy_current"
-        android:textAllCaps="false"
-        app:icon="@drawable/ic_copy" />
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSheetGoogleSignIn"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="@string/btn_google_signin"
+            android:textAllCaps="false" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSheetCopyCurrent"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="@string/btn_copy_current"
+            android:textAllCaps="false"
+            app:icon="@drawable/ic_copy" />
+    </LinearLayout>
 
     <TextView
         android:layout_width="match_parent"

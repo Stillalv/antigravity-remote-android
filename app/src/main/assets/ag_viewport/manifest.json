@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "Antigravity Viewport Bridge",
+  "version": "2.0.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ag-viewport@stillalv.antigravityremote"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "exclude_matches": [
+        "*://accounts.google.com/*",
+        "*://accounts.youtube.com/*",
+        "*://myaccount.google.com/*",
+        "*://gds.google.com/*",
+        "*://consent.google.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

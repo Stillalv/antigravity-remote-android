@@ -1,25 +1,20 @@
 # Antigravity Remote (Android)
 
-Lightweight Android wrapper tool built specifically for **Antigravity Remote** (`https://antigravity.google.com/...`) sessions on mobile devices.
+Dedicated Android workspace tool for **Antigravity Remote** (`https://antigravity.google.com/...`) powered by **Mozilla GeckoView 152** (the official Firefox for Android engine).
 
-## Why?
-Mobile browsers often reload remote sessions unexpectedly (pull-to-refresh gestures, orientation changes, background tab eviction) and make desktop-scale layouts difficult to zoom and navigate.
+## Why GeckoView?
+- Google Sign-In (`accounts.google.com`) restricts sign-ins inside standard Android System WebView.
+- GeckoView runs the full official Firefox for Android engine: Google Account sign-in runs unmodified in pure Firefox Mobile mode with full cookie persistence, while Antigravity Remote sessions switch cleanly to Desktop mode with dedicated zoom controls and zero auto-refresh.
 
 ## Features
-- **One-Tap Paste & Open**: Reads your clipboard and automatically extracts clean `https://antigravity.google.com/...` links even if wrapped in extra text or characters like `()https://...`.
+- **One-Tap Google Sign-In & Paste Link**: Sign in cleanly in Firefox engine, then tap **Paste & Open** (automatically cleans messy clipboard links like `()https://antigravity.google.com/...`).
 - **Desktop Zoom Controls (`−` / `%` / `+` / `Fit`)**:
-  - Dedicated zoom buttons right in the compact top bar and in a draggable floating mini-pill when fullscreen.
-  - **Auto-Fit Desktop Mode** (default): `+` / `−` smoothly scales the virtual desktop width to fit edge-to-edge on your phone screen (like Desktop Chrome `Ctrl -` / `Ctrl +`).
-  - **Fixed Canvas Mode**: Locks a desktop width (`1024px`, `1280px`, `1440px`, `1600px`) and lets you zoom/pan freely while keeping the full desktop UI layout intact.
-  - Automatically guards `<meta name="viewport">` so single-page apps cannot reset your zoom.
+  - Compact top control bar + draggable floating mini zoom pill in fullscreen mode.
+  - **Auto-Fit Desktop Mode** & **Fixed Canvas Mode** (`1024px`, `1280px`, `1440px`, `1600px`, `Mobile`) powered by an official built-in GeckoView WebExtension (excluded from Google sign-in pages).
 - **No Unwanted Auto-Refresh**:
   - Pull-to-refresh disabled (`OVER_SCROLL_NEVER` + `overscroll-behavior: none`).
-  - Orientation, keyboard, and window resizes never reload the WebView.
-  - Background WebView timer/JS keep-alive + `RENDERER_PRIORITY_IMPORTANT` + optional foreground Keep-Alive notification service.
+  - No reloads on screen rotation, keyboard, or switching apps (`KeepAliveService` foreground notification & `Keep Screen On` toggles included).
   - Double-back minimizes instead of destroying the active session.
-- **Session Bookmarks & Share Target**:
-  - Remembers recent and pinned remote links along with per-session zoom settings.
-  - Supports Android Share (`ACTION_SEND`) and opening `antigravity.google.com` links directly.
 
 ## Building via GitHub Actions
-Builds and signed APK releases run automatically in GitHub Actions (`.github/workflows/ci.yml` and `.github/workflows/release-apk.yml`).
+Signed `arm64-v8a` and `armeabi-v7a` APKs are built and released automatically via `.github/workflows/release-apk.yml`.

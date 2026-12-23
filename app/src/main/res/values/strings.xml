@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Antigravity Remote</string>
-    <string name="welcome_subtitle">Dedicated desktop-scale remote workspace without browser auto-refresh.</string>
+    <string name="welcome_subtitle">Dedicated Firefox/Gecko desktop-scale remote workspace without browser auto-refresh.</string>
     <string name="hint_paste_url">Paste Antigravity Remote link…</string>
     <string name="btn_paste_open">Paste &amp; Open</string>
+    <string name="btn_google_signin">Sign in to Google Account</string>
     <string name="btn_paste">Paste</string>
     <string name="btn_open">Open</string>
     <string name="btn_fit">Fit</string>
