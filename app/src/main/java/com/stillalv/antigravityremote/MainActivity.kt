@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
     private var currentZoomPercent: Int = 50
     private var autoFitLocked: Boolean = true
     private var lastBackPressMs: Long = 0L
+    private var lastAppliedUaMode: Int = -1
+    private var lastSyncedPageUrl: String? = null
 
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFilePromptResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
@@ -456,6 +458,7 @@ class MainActivity : AppCompatActivity() {
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
+                if (url == activeBrowserUrl) return
                 activeBrowserUrl = url
                 if (!url.isNullOrBlank()) {
                     updateEngineModeForUrl(session, url)
@@ -483,7 +486,9 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 binding.progressBar.isVisible = false
-                if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
+                val active = activeBrowserUrl
+                if (!UrlSanitizer.isAuthHost(active) && active != lastSyncedPageUrl) {
+                    lastSyncedPageUrl = active
                     if (autoFitLocked && currentDesktopWidthPx > 0) {
                         currentZoomPercent = ZoomCalculator.computeFitPercent(
                             getViewportWidthDp(),
@@ -501,6 +506,7 @@ class MainActivity : AppCompatActivity() {
                 val cleanTitle = title?.trim().orEmpty()
                 val activeUrl = currentUrl
                 if (cleanTitle.isNotBlank() &&
+                    cleanTitle != currentLabel &&
                     !activeUrl.isNullOrBlank() &&
                     !UrlSanitizer.isAuthHost(activeBrowserUrl) &&
                     !cleanTitle.startsWith("http") &&
@@ -528,6 +534,8 @@ class MainActivity : AppCompatActivity() {
 
         geckoView = gv
         geckoSession = session
+        lastAppliedUaMode = -1
+        lastSyncedPageUrl = null
 
         attachViewportExtension(session)
     }
@@ -578,20 +586,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateEngineModeForUrl(session: GeckoSession, url: String) {
-        if (UrlSanitizer.isAuthHost(url)) {
-            // Keep Google Sign-In strictly in standard, unmodified Firefox Mobile mode
-            session.settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-            session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        val targetUa = if (UrlSanitizer.isAuthHost(url)) {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        } else if (sessionStore.desktopUserAgentEnabled) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         } else {
-            val targetUa = if (sessionStore.desktopUserAgentEnabled) {
-                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
-            } else {
-                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-            }
-            session.settings.userAgentMode = targetUa
-            // Keep VIEWPORT_MODE_MOBILE so Gecko respects our exact desktop <meta name="viewport"> width & zoom
-            session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         }
+        if (session === geckoSession && targetUa == lastAppliedUaMode) return
+        if (session === geckoSession) {
+            lastAppliedUaMode = targetUa
+        }
+        session.settings.userAgentMode = targetUa
+        session.settings.viewportMode = GeckoSessionSettings.VIEWPORT_MODE_MOBILE
     }
 
     private fun createPopupGeckoSessionDialog(initialUri: String): GeckoSession {
@@ -902,6 +909,7 @@ class MainActivity : AppCompatActivity() {
         val existing = sessionStore.findSession(url)
         currentUrl = url
         activeBrowserUrl = url
+        lastSyncedPageUrl = null
         currentSessionHost = UrlSanitizer.hostOf(url)
         currentLabel = existing?.label ?: UrlSanitizer.extractFriendlyLabel(url)
         currentDesktopWidthPx = existing?.desktopWidthPx ?: sessionStore.defaultDesktopWidthPx
@@ -1295,6 +1303,7 @@ class MainActivity : AppCompatActivity() {
                 MENU_RELOAD -> {
                     val active = activeBrowserUrl ?: currentUrl
                     if (!active.isNullOrBlank()) {
+                        lastSyncedPageUrl = null
                         Toast.makeText(this, R.string.toast_reloading, Toast.LENGTH_SHORT).show()
                         geckoSession?.reload()
                     }

@@ -16,7 +16,8 @@
     const style = document.createElement('style');
     style.id = '__ag_remote_style__';
     style.textContent =
-      'html, body { overscroll-behavior: none !important; overscroll-behavior-y: none !important; -webkit-text-size-adjust: 100% !important; }';
+      'html, body { overscroll-behavior: none !important; overscroll-behavior-y: none !important; -webkit-text-size-adjust: 100% !important; }' +
+      ' a, button, input, textarea, select, [role="button"], [tabindex] { touch-action: manipulation; }';
     head.appendChild(style);
   }
 
@@ -157,6 +158,7 @@
   }
 
   let pinchReportTimer = null;
+  let lastReportedVw = 0;
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', function () {
       if (relaxTimer) return; // Ignore during programmatic APZ snap
@@ -164,12 +166,13 @@
       pinchReportTimer = setTimeout(function () {
         if (!nativePort || !window.visualViewport) return;
         const vw = window.visualViewport.width;
-        if (vw > 50) {
+        if (vw > 50 && Math.abs(vw - lastReportedVw) > 16) {
+          lastReportedVw = vw;
           try {
             nativePort.postMessage({ type: 'viewportMetric', visibleWidth: vw });
           } catch (e) {}
         }
-      }, 150);
+      }, 220);
     });
   }
 
