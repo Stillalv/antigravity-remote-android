@@ -1,6 +1,9 @@
 package com.stillalv.antigravityremote
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.UiThread
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -11,6 +14,8 @@ object GeckoEngineHolder {
     const val VIEWPORT_EXTENSION_ID = "ag-viewport@stillalv.antigravityremote"
     const val VIEWPORT_EXTENSION_URI = "resource://android/assets/ag_viewport/"
     const val VIEWPORT_NATIVE_APP = "agViewport"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var runtime: GeckoRuntime? = null
@@ -44,6 +49,7 @@ object GeckoEngineHolder {
         }
     }
 
+    @UiThread
     fun ensureViewportExtension(
         context: Context,
         onReady: (WebExtension) -> Unit
@@ -53,25 +59,27 @@ object GeckoEngineHolder {
             return
         }
         val rt = getRuntime(context)
-        rt.webExtensionController
+        val controller = rt.webExtensionController
+        controller
             .ensureBuiltIn(VIEWPORT_EXTENSION_URI, VIEWPORT_EXTENSION_ID)
             .accept(
                 { ext ->
                     if (ext != null) {
                         viewportExtension = ext
-                        onReady(ext)
+                        mainHandler.post { onReady(ext) }
                     }
                 },
                 { _ ->
-                    // Fallback: installBuiltIn if ensureBuiltIn returned error
-                    rt.webExtensionController
-                        .installBuiltIn(VIEWPORT_EXTENSION_URI)
-                        .accept({ ext ->
-                            if (ext != null) {
-                                viewportExtension = ext
-                                onReady(ext)
-                            }
-                        }, { _ -> })
+                    mainHandler.post {
+                        controller
+                            .installBuiltIn(VIEWPORT_EXTENSION_URI)
+                            .accept({ ext ->
+                                if (ext != null) {
+                                    viewportExtension = ext
+                                    mainHandler.post { onReady(ext) }
+                                }
+                            }, { _ -> })
+                    }
                 }
             )
     }
