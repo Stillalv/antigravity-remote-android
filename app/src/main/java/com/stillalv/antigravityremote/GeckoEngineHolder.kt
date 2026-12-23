@@ -37,7 +37,7 @@ object GeckoEngineHolder {
                 .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
                 .automaticFontSizeAdjustment(false)
                 .fontInflation(false)
-                .forceUserScalableEnabled(true)
+                .forceUserScalableEnabled(false)
                 .inputAutoZoomEnabled(false)
                 .javaScriptEnabled(true)
                 .webFontsEnabled(true)

@@ -407,6 +407,8 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             overScrollMode = View.OVER_SCROLL_NEVER
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
 
         val sessionSettings = GeckoSessionSettings.Builder()
@@ -518,6 +520,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         session.promptDelegate = buildPromptDelegate()
+        session.permissionDelegate = buildPermissionDelegate()
 
         session.open(geckoRuntime)
         gv.setSession(session)
@@ -539,7 +542,21 @@ class MainActivity : AppCompatActivity() {
                         viewportPort = port
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                                if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
+                                val json = message as? JSONObject
+                                val msgType = json?.optString("type").orEmpty()
+                                if (msgType == "viewportMetric") {
+                                    val visibleW = json?.optDouble("visibleWidth", 0.0) ?: 0.0
+                                    if (visibleW > 50.0) {
+                                        val measuredPercent = ((getViewportWidthDp() / visibleW) * 100.0)
+                                            .roundToInt()
+                                            .coerceIn(ZoomCalculator.MIN_ZOOM_PERCENT, ZoomCalculator.MAX_ZOOM_PERCENT)
+                                        if (kotlin.math.abs(measuredPercent - currentZoomPercent) >= 3) {
+                                            currentZoomPercent = measuredPercent
+                                            autoFitLocked = false
+                                            updateZoomReadout()
+                                        }
+                                    }
+                                } else if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
                                     sendViewportConfigToPort(port)
                                 }
                             }
@@ -633,6 +650,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         childSession.promptDelegate = buildPromptDelegate()
+        childSession.permissionDelegate = buildPermissionDelegate()
 
         childSession.open(geckoRuntime)
         childView.setSession(childSession)
@@ -800,6 +818,36 @@ class MainActivity : AppCompatActivity() {
                     result.complete(prompt.dismiss())
                 }
                 return result
+            }
+
+            override fun onPopupPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.PopupPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val allowed = UrlSanitizer.isSameAppOrGoogleHost(prompt.targetUri, currentSessionHost)
+                return GeckoResult.fromValue(
+                    prompt.confirm(if (allowed) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                )
+            }
+        }
+    }
+
+    private fun buildPermissionDelegate(): GeckoSession.PermissionDelegate {
+        return object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val decision = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+                    GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    else ->
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                }
+                return GeckoResult.fromValue(decision)
             }
         }
     }

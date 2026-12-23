@@ -3,9 +3,13 @@
 
   let desiredViewport = null;
   let applyingViewport = false;
-  let viewportObserver = null;
-  let lastConfig = null;
+  let headObserver = null;
+  let metaObserver = null;
+  let observedMeta = null;
+  let lastLayoutWidth = 0;
   let applySeq = 0;
+  let relaxTimer = null;
+  let nativePort = null;
 
   function ensureAntiOverscrollStyle(head) {
     if (!head || document.getElementById('__ag_remote_style__')) return;
@@ -16,14 +20,61 @@
     head.appendChild(style);
   }
 
-  function applyViewportMetaNow() {
-    if (!desiredViewport || applyingViewport) return;
+  function clearAnyLegacyCssZoom() {
+    const root = document.documentElement;
+    if (root && root.style && root.style.zoom) {
+      root.style.zoom = '';
+    }
+    if (document.body && document.body.style && document.body.style.zoom) {
+      document.body.style.zoom = '';
+    }
+  }
+
+  function attachObservers(head, meta) {
+    if (typeof MutationObserver === 'undefined') return;
+
+    if (!headObserver && head) {
+      headObserver = new MutationObserver(function (mutations) {
+        if (applyingViewport || !desiredViewport) return;
+        for (let i = 0; i < mutations.length; i++) {
+          const added = mutations[i].addedNodes;
+          for (let j = 0; j < added.length; j++) {
+            const node = added[j];
+            if (node.nodeType === 1 && node.tagName === 'META' && node.getAttribute('name') === 'viewport') {
+              writeViewportMeta(desiredViewport);
+              return;
+            }
+          }
+        }
+      });
+      // Shallow observe only direct children of <head> (zero overhead on style/text updates)
+      headObserver.observe(head, { childList: true, subtree: false });
+    }
+
+    if (meta && observedMeta !== meta) {
+      if (metaObserver) {
+        metaObserver.disconnect();
+      }
+      observedMeta = meta;
+      metaObserver = new MutationObserver(function () {
+        if (!applyingViewport && desiredViewport && meta.getAttribute('content') !== desiredViewport) {
+          writeViewportMeta(desiredViewport);
+        }
+      });
+      metaObserver.observe(meta, { attributes: true, attributeFilter: ['content'] });
+    }
+  }
+
+  function writeViewportMeta(contentStr) {
+    if (!contentStr || applyingViewport) return;
     const head = document.head || document.getElementsByTagName('head')[0];
     if (!head) return;
 
     applyingViewport = true;
     try {
       ensureAntiOverscrollStyle(head);
+      clearAnyLegacyCssZoom();
+
       const metas = document.querySelectorAll('meta[name="viewport"]');
       let meta = metas.length > 0 ? metas[0] : null;
       for (let i = 1; i < metas.length; i++) {
@@ -34,21 +85,10 @@
         meta.setAttribute('name', 'viewport');
         head.appendChild(meta);
       }
-      if (meta.getAttribute('content') !== desiredViewport) {
-        meta.setAttribute('content', desiredViewport);
+      if (meta.getAttribute('content') !== contentStr) {
+        meta.setAttribute('content', contentStr);
       }
-
-      if (!viewportObserver && typeof MutationObserver !== 'undefined') {
-        viewportObserver = new MutationObserver(function () {
-          applyViewportMetaNow();
-        });
-        viewportObserver.observe(head, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['content']
-        });
-      }
+      attachObservers(head, meta);
     } finally {
       applyingViewport = false;
     }
@@ -56,82 +96,100 @@
 
   function applyConfig(cfg) {
     if (!cfg) return;
-    lastConfig = cfg;
     const seq = ++applySeq;
 
-    const layoutW = Number(cfg.layoutWidthPx) || 1280;
-    const targetScale = Number(cfg.targetCssScale) || 0.5;
-    const minScale = Number(cfg.minScale) || 0.15;
-    const maxScale = Number(cfg.maxScale) || 4.0;
-    const zoomPercent = Number(cfg.zoomPercent) || 50;
-    const fitPercent = Number(cfg.fitPercent) || 50;
-    const desktopWidthPx = Number(cfg.desktopWidthPx) || 0;
-    const mode = cfg.mode || 'FIT_DESKTOP';
+    if (relaxTimer) {
+      clearTimeout(relaxTimer);
+      relaxTimer = null;
+    }
 
-    desiredViewport =
-      'width=' +
-      layoutW +
+    clearAnyLegacyCssZoom();
+
+    const layoutW = Math.max(280, Math.round(Number(cfg.layoutWidthPx) || 1280));
+    const targetScale = Math.max(0.15, Math.min(4.0, Number(cfg.targetCssScale) || 0.5));
+    const minScale = Math.max(0.15, Math.min(targetScale, Number(cfg.minScale) || 0.15));
+    const maxScale = Math.max(targetScale, Number(cfg.maxScale) || 4.0);
+    const desktopWidthPx = Number(cfg.desktopWidthPx) || 0;
+
+    const widthPart = desktopWidthPx <= 0 ? 'width=device-width' : 'width=' + layoutW;
+    const scaleFixed = targetScale.toFixed(4);
+
+    // Phase 1: Momentarily clamp min/max scale to targetScale so Gecko's native
+    // hardware APZ engine snaps cleanly to the exact zoom factor with 100% accurate
+    // touch hit-testing and zero CSS zoom distortion.
+    const snappedViewport =
+      widthPart +
       ', initial-scale=' +
-      targetScale.toFixed(4) +
+      scaleFixed +
+      ', minimum-scale=' +
+      scaleFixed +
+      ', maximum-scale=' +
+      scaleFixed +
+      ', user-scalable=no';
+
+    // Phase 2: Relax min/max scale so user can pinch-to-zoom freely afterward.
+    const relaxedViewport =
+      widthPart +
+      ', initial-scale=' +
+      scaleFixed +
       ', minimum-scale=' +
       minScale.toFixed(4) +
       ', maximum-scale=' +
       maxScale.toFixed(2) +
       ', user-scalable=yes';
 
-    applyViewportMetaNow();
+    desiredViewport = snappedViewport;
+    writeViewportMeta(snappedViewport);
 
-    const root = document.documentElement;
-    if (root) {
-      if (desktopWidthPx <= 0) {
-        root.style.zoom = zoomPercent !== 100 ? (zoomPercent / 100).toFixed(4) : '';
-      } else if (mode === 'FIXED_DESKTOP') {
-        const ratio = fitPercent > 0 ? zoomPercent / fitPercent : 1.0;
-        root.style.zoom = Math.abs(ratio - 1.0) > 0.02 ? Math.max(0.25, Math.min(4.0, ratio)).toFixed(4) : '';
-      } else {
-        root.style.zoom = '';
-        if (zoomPercent > 100) {
-          root.style.zoom = (zoomPercent / 100).toFixed(4);
-        } else {
-          requestAnimationFrame(function () {
-            requestAnimationFrame(function () {
-              if (seq !== applySeq || !document.documentElement) return;
-              const vv = window.visualViewport;
-              const visibleW = vv && vv.width > 0 ? vv.width : 0;
-              if (visibleW > 100 && layoutW > 100) {
-                const diff = Math.abs(visibleW - layoutW) / layoutW;
-                if (diff > 0.06) {
-                  const comp = Math.max(0.25, Math.min(4.0, visibleW / layoutW));
-                  document.documentElement.style.zoom = comp.toFixed(4);
-                }
-              }
-            });
-          });
-        }
-      }
+    if (layoutW !== lastLayoutWidth) {
+      lastLayoutWidth = layoutW;
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch (e) {}
     }
 
-    try {
-      window.dispatchEvent(new Event('resize'));
-    } catch (e) {}
+    relaxTimer = setTimeout(function () {
+      relaxTimer = null;
+      if (seq !== applySeq) return;
+      desiredViewport = relaxedViewport;
+      writeViewportMeta(relaxedViewport);
+    }, 180);
+  }
+
+  let pinchReportTimer = null;
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', function () {
+      if (relaxTimer) return; // Ignore during programmatic APZ snap
+      if (pinchReportTimer) clearTimeout(pinchReportTimer);
+      pinchReportTimer = setTimeout(function () {
+        if (!nativePort || !window.visualViewport) return;
+        const vw = window.visualViewport.width;
+        if (vw > 50) {
+          try {
+            nativePort.postMessage({ type: 'viewportMetric', visibleWidth: vw });
+          } catch (e) {}
+        }
+      }, 150);
+    });
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    if (lastConfig) {
-      applyConfig(lastConfig);
+    clearAnyLegacyCssZoom();
+    if (desiredViewport) {
+      writeViewportMeta(desiredViewport);
     } else {
       ensureAntiOverscrollStyle(document.head);
     }
   });
 
   try {
-    const port = browser.runtime.connectNative('agViewport');
-    port.onMessage.addListener(function (msg) {
+    nativePort = browser.runtime.connectNative('agViewport');
+    nativePort.onMessage.addListener(function (msg) {
       if (msg && msg.type === 'apply') {
         applyConfig(msg);
       }
     });
-    port.postMessage({ type: 'ready', url: location.href });
+    nativePort.postMessage({ type: 'ready', url: location.href });
   } catch (e) {
     // Ignore if native messaging port is unavailable
   }
