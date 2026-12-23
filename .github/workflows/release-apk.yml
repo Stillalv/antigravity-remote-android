@@ -1,0 +1,168 @@
+name: Build & Publish Signed Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+      version_code:
+        description: 'Monotonic integer versionCode (e.g. 1)'
+        required: true
+        default: '1'
+      release_notes:
+        description: 'Release notes'
+        required: true
+        default: 'Antigravity Remote Android release with desktop zoom controls, one-tap link paste, and anti-auto-refresh keep-alive.'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VNAME="${{ inputs.version_name }}"
+            VCODE="${{ inputs.version_code }}"
+            NOTES="${{ inputs.release_notes }}"
+            TAG="v${VNAME}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VNAME="${TAG#v}"
+            VCODE=$(grep '^app.versionCode=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+            NOTES="Antigravity Remote ${TAG} — Dedicated Android tool for Antigravity Remote with desktop viewport scaling, dedicated zoom in/out/fit buttons, quick clipboard link paste, and anti-auto-refresh keep-alive."
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF_NOTES"
+            echo "${NOTES}"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare release signing keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          KS_PATH="${RUNNER_TEMP}/antigravity-release.p12"
+          if [ -n "${ANDROID_KEYSTORE_B64}" ]; then
+            python3 - <<'PY'
+          import base64, os, re
+          raw = re.sub(r'[^A-Za-z0-9+/=]', '', os.environ['ANDROID_KEYSTORE_B64'])
+          data = base64.b64decode(raw, validate=True)
+          out = os.path.join(os.environ['RUNNER_TEMP'], 'antigravity-release.p12')
+          with open(out, 'wb') as f:
+              f.write(data)
+          os.chmod(out, 0o600)
+          print(f'Decoded PKCS12 keystore from secrets: {len(data)} bytes')
+          PY
+          else
+            echo "No ANDROID_KEYSTORE_B64 secret found; generating ephemeral release keystore with keytool"
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -storetype PKCS12 \
+              -alias antigravity \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "AntigravityRemoteBuildKey2026" \
+              -keypass "AntigravityRemoteBuildKey2026" \
+              -dname "CN=Antigravity Remote, OU=Mobile, O=Stillalv, C=ID"
+          fi
+
+      - name: Run unit tests and release lint
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/antigravity-release.p12
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE_PASSWORD="${SECRET_KS_PASS:-AntigravityRemoteBuildKey2026}"
+          export ANDROID_KEY_ALIAS="${SECRET_KEY_ALIAS:-antigravity}"
+          export ANDROID_KEY_PASSWORD="${SECRET_KEY_PASS:-$ANDROID_KEYSTORE_PASSWORD}"
+          gradle testReleaseUnitTest lintRelease \
+            -Papp.versionCode="${{ steps.meta.outputs.version_code }}" \
+            -Papp.versionName="${{ steps.meta.outputs.version_name }}" \
+            --stacktrace
+
+      - name: Assemble signed release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/antigravity-release.p12
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE_PASSWORD="${SECRET_KS_PASS:-AntigravityRemoteBuildKey2026}"
+          export ANDROID_KEY_ALIAS="${SECRET_KEY_ALIAS:-antigravity}"
+          export ANDROID_KEY_PASSWORD="${SECRET_KEY_PASS:-$ANDROID_KEYSTORE_PASSWORD}"
+          gradle assembleRelease \
+            -Papp.versionCode="${{ steps.meta.outputs.version_code }}" \
+            -Papp.versionName="${{ steps.meta.outputs.version_name }}" \
+            --stacktrace
+          mkdir -p release-artifacts
+          APK_NAME="AntigravityRemote-v${{ steps.meta.outputs.version_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-artifacts/${APK_NAME}"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_ENV"
+
+      - name: Verify APK signature with apksigner
+        run: |
+          APK="release-artifacts/${apk_name}"
+          test -f "$APK"
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
+          ls -lh "$APK"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/antigravity-release.p12"
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-remote-${{ steps.meta.outputs.tag }}
+          path: release-artifacts/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          V_NAME: ${{ steps.meta.outputs.version_name }}
+          V_CODE: ${{ steps.meta.outputs.version_code }}
+          R_NOTES: ${{ steps.meta.outputs.release_notes }}
+        run: |
+          APK="release-artifacts/${apk_name}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --title "Antigravity Remote v${V_NAME} (Build ${V_CODE})" \
+              --notes "${R_NOTES}" \
+              --latest
+          fi

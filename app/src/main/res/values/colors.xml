@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_root">#0B0E14</color>
+    <color name="bg_toolbar">#121722</color>
+    <color name="bg_surface">#181F2E</color>
+    <color name="bg_surface_elevated">#212A3E</color>
+    <color name="bg_floating_pill">#E6151B28</color>
+    <color name="border_subtle">#2A344B</color>
+    <color name="accent_primary">#60A5FA</color>
+    <color name="accent_primary_dark">#2563EB</color>
+    <color name="accent_secondary">#818CF8</color>
+    <color name="accent_tint">#243B64</color>
+    <color name="status_live">#22C55E</color>
+    <color name="status_idle">#64748B</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+    <color name="danger">#F87171</color>
+    <color name="launcher_bg">#0F1420</color>
+</resources>
