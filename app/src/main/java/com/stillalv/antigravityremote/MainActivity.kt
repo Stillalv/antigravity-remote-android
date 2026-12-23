@@ -538,7 +538,7 @@ class MainActivity : AppCompatActivity() {
                     override fun onConnect(port: WebExtension.Port) {
                         viewportPort = port
                         port.setDelegate(object : WebExtension.PortDelegate {
-                            override fun onMessage(message: Any, port: WebExtension.Port) {
+                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                 if (!UrlSanitizer.isAuthHost(activeBrowserUrl)) {
                                     sendViewportConfigToPort(port)
                                 }
